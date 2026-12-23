@@ -15,7 +15,6 @@ import subprocess
 import sys
 import threading
 import webbrowser
-from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
@@ -69,13 +68,6 @@ ACCENT_HOVER = "#00885F"
 NAVY = "#0F231D"         # near-black jade background
 CARD_BG = "#183A30"
 
-# "Segoe UI" is the native Windows UI font - Tk silently falls back to its
-# platform default on OSes where it isn't installed, so this is safe
-# cross-platform.
-FONT_FAMILY = "Segoe UI"
-AUDIO_FORMATS = ["mp3", "wav", "opus", "m4a"]
-VIDEO_QUALITIES = ["best", "1080p", "720p", "480p"]
-
 
 # --------------------------------------------------------------------------- #
 # Download history persistence
@@ -102,13 +94,8 @@ class History:
         except OSError:
             pass
 
-    def add(self, media_path: str, thumb_path: str | None, kind: str, date: str | None = None):
-        entry = {
-            "media": media_path,
-            "thumb": thumb_path,
-            "kind": kind,
-            "date": date or datetime.now().strftime("%d/%m/%Y %H:%M"),
-        }
+    def add(self, media_path: str, thumb_path: str | None, kind: str):
+        entry = {"media": media_path, "thumb": thumb_path, "kind": kind}
         # de-dupe on media path
         self.items = [i for i in self.items if i["media"] != media_path]
         self.items.insert(0, entry)
@@ -140,18 +127,13 @@ class DownloadWorker(threading.Thread):
         super().__init__(daemon=True)
         self.url = url
         self.mode = mode            # "video" | "audio"
-        # video: "best" | "1080p" | "720p" | "480p"
-        # audio: "mp3" | "wav" | "opus" | "m4a"  (output format, not bitrate)
-        self.quality = quality
+        self.quality = quality      # e.g. "best", "1080p", "720p", "320kbps"
         self.out_dir = out_dir
         self.q = event_q
         self._cancelled = False
 
     def cancel(self):
         self._cancelled = True
-
-    def _audio_format(self) -> str:
-        return self.quality if self.quality in AUDIO_FORMATS else "mp3"
 
     def _progress_hook(self, d: dict):
         if self._cancelled:
@@ -174,24 +156,23 @@ class DownloadWorker(threading.Thread):
             "writethumbnail": True,
             "noplaylist": True,
             "quiet": True,
-            "no_warnings": True,
+            "no_warnings": False,
             "noprogress": True,
             "progress_hooks": [self._progress_hook],
             "postprocessors": [{"key": "FFmpegThumbnailsConvertor", "format": "jpg"}],
-            # YouTube's SABR-only streaming experiment blocks direct format
-            # URLs on some clients (HTTP 403). Forcing android+web clients
-            # avoids it - see https://github.com/yt-dlp/yt-dlp/issues/12482
-            "extractor_args": {"youtube": {"player_client": ["android", "web"]}},
+            # Allows yt-dlp to solve YouTube JS challenges automatically
+            "remote_components": ["ejs:github"],
         }
         if FFMPEG_BIN.exists():
             opts["ffmpeg_location"] = str(FFMPEG_BIN)
 
         if self.mode == "audio":
+            bitrate = "0" if self.quality == "best" else self.quality.replace("kbps", "")
             opts["format"] = "bestaudio/best"
             opts["postprocessors"].insert(0, {
                 "key": "FFmpegExtractAudio",
-                "preferredcodec": self._audio_format(),
-                "preferredquality": "0",  # best available for the chosen format
+                "preferredcodec": "mp3",
+                "preferredquality": bitrate,
             })
         else:
             if self.quality == "best":
@@ -228,7 +209,7 @@ class DownloadWorker(threading.Thread):
 
         final_path = Path(ydl.prepare_filename(info))
         if self.mode == "audio":
-            final_path = final_path.with_suffix("." + self._audio_format())
+            final_path = final_path.with_suffix(".mp3")
 
         thumb_path = None
         for ext in THUMB_EXTS:
@@ -241,43 +222,32 @@ class DownloadWorker(threading.Thread):
 
 
 # --------------------------------------------------------------------------- #
-# Gallery row widget - rectangular, file-manager style (icon + name + meta)
+# Gallery card widget
 # --------------------------------------------------------------------------- #
 
-class GalleryRow(ctk.CTkFrame):
-    ICON_SIZE = (42, 42)
+class GalleryCard(ctk.CTkFrame):
+    THUMB_SIZE = (150, 90)
 
     def __init__(self, master, entry: dict, on_open, on_show, on_rename, on_delete):
-        super().__init__(master, fg_color=CARD_BG, corner_radius=8, height=58)
+        super().__init__(master, fg_color=CARD_BG, corner_radius=10)
         self.entry = entry
         self.on_open = on_open
         self.on_show = on_show
         self.on_rename = on_rename
         self.on_delete = on_delete
 
-        self.grid_columnconfigure(1, weight=1)
-
         self.thumb_label = ctk.CTkLabel(self, text="", image=self._load_thumb())
-        self.thumb_label.grid(row=0, column=0, rowspan=2, padx=(10, 12), pady=8)
+        self.thumb_label.pack(padx=8, pady=(8, 4))
 
         name = Path(entry["media"]).name
-        display = name if len(name) <= 58 else name[:55] + "..."
-        self.name_label = ctk.CTkLabel(
-            self, text=display, font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"),
-            anchor="w", justify="left",
-        )
-        self.name_label.grid(row=0, column=1, sticky="ew", pady=(9, 0))
-
+        display = name if len(name) <= 28 else name[:25] + "..."
         kind_tag = "AUDIO" if entry.get("kind") == "audio" else "VIDEO"
-        date = entry.get("date", "")
-        subtitle = f"{kind_tag}   \u00B7   {date}" if date else kind_tag
-        self.subtitle_label = ctk.CTkLabel(
-            self, text=subtitle, font=ctk.CTkFont(family=FONT_FAMILY, size=11),
-            anchor="w", text_color="gray60",
+        self.name_label = ctk.CTkLabel(
+            self, text=f"{display}\n{kind_tag}", font=ctk.CTkFont(size=11), justify="center"
         )
-        self.subtitle_label.grid(row=1, column=1, sticky="ew", pady=(0, 9))
+        self.name_label.pack(padx=8, pady=(0, 8))
 
-        for widget in (self, self.thumb_label, self.name_label, self.subtitle_label):
+        for widget in (self, self.thumb_label, self.name_label):
             widget.bind("<Double-Button-1>", lambda e: self.on_open(self.entry))
             widget.bind("<Button-3>", self._context_menu)
 
@@ -288,24 +258,21 @@ class GalleryRow(ctk.CTkFrame):
                 img = Image.open(thumb)
             else:
                 img = Image.open(LOGO_PNG)
-            img.thumbnail(self.ICON_SIZE)
-            canvas = Image.new("RGBA", self.ICON_SIZE, (0, 0, 0, 0))
+            img.thumbnail(self.THUMB_SIZE)
+            canvas = Image.new("RGBA", self.THUMB_SIZE, (0, 0, 0, 0))
             offset = (
-                (self.ICON_SIZE[0] - img.width) // 2,
-                (self.ICON_SIZE[1] - img.height) // 2,
+                (self.THUMB_SIZE[0] - img.width) // 2,
+                (self.THUMB_SIZE[1] - img.height) // 2,
             )
             canvas.paste(img, offset)
-            return ctk.CTkImage(light_image=canvas, dark_image=canvas, size=self.ICON_SIZE)
+            return ctk.CTkImage(light_image=canvas, dark_image=canvas, size=self.THUMB_SIZE)
         except (OSError, ValueError):
             return None
 
     def _context_menu(self, event):
         import tkinter as tk
 
-        menu = tk.Menu(
-            self, tearoff=0, bg=CARD_BG, fg="white", activebackground=ACCENT,
-            font=(FONT_FAMILY, 10), bd=0,
-        )
+        menu = tk.Menu(self, tearoff=0, bg=CARD_BG, fg="white", activebackground=ACCENT)
         menu.add_command(label="Open", command=lambda: self.on_open(self.entry))
         menu.add_command(label="Show in folder", command=lambda: self.on_show(self.entry))
         menu.add_command(label="Rename", command=lambda: self.on_rename(self.entry))
@@ -368,16 +335,9 @@ class MediaGrabApp(ctk.CTk):
             logo_ctk = ctk.CTkImage(light_image=logo_img, dark_image=logo_img, size=(44, 44))
             ctk.CTkLabel(header, text="", image=logo_ctk).grid(row=0, column=0, padx=(0, 10))
 
-        title_frame = ctk.CTkFrame(header, fg_color="transparent")
-        title_frame.grid(row=0, column=1, sticky="w")
         ctk.CTkLabel(
-            title_frame, text="MediaGrab",
-            font=ctk.CTkFont(family=FONT_FAMILY, size=22, weight="bold"),
-        ).pack(side="left")
-        ctk.CTkLabel(
-            title_frame, text="by J-org3",
-            font=ctk.CTkFont(family=FONT_FAMILY, size=11), text_color="gray60",
-        ).pack(side="left", padx=(6, 0), pady=(9, 0))
+            header, text="MediaGrab", font=ctk.CTkFont(size=22, weight="bold")
+        ).grid(row=0, column=1, sticky="w")
 
         info_btn = ctk.CTkButton(
             header, text="i", width=28, height=28, corner_radius=14,
@@ -386,12 +346,12 @@ class MediaGrabApp(ctk.CTk):
         info_btn.grid(row=0, column=2, sticky="e")
 
         # URL entry
-        ctk.CTkLabel(
-            panel, text="Video / audio URL", anchor="w", font=ctk.CTkFont(family=FONT_FAMILY),
-        ).grid(row=1, column=0, sticky="ew", pady=(4, 2))
+        ctk.CTkLabel(panel, text="Video / audio URL", anchor="w").grid(
+            row=1, column=0, sticky="ew", pady=(4, 2)
+        )
         self.url_entry = ctk.CTkEntry(
             panel, placeholder_text="Paste link here", height=42,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=14),
+            font=ctk.CTkFont(size=14),
         )
         self.url_entry.grid(row=2, column=0, sticky="ew", pady=(0, 12))
 
@@ -413,27 +373,23 @@ class MediaGrabApp(ctk.CTk):
         )
         self.audio_btn.pack(side="left", padx=(0, 20))
 
-        self.quality_label = ctk.CTkLabel(
-            mode_frame, text="Quality", font=ctk.CTkFont(family=FONT_FAMILY),
-        )
-        self.quality_label.pack(side="left", padx=(0, 6))
+        ctk.CTkLabel(mode_frame, text="Quality").pack(side="left", padx=(0, 6))
         self.quality_menu = ctk.CTkOptionMenu(
             mode_frame, variable=self.quality_var,
-            values=VIDEO_QUALITIES,
+            values=["best", "1080p", "720p", "480p"],
             fg_color=NAVY, button_color=ACCENT, button_hover_color=ACCENT_HOVER,
-            font=ctk.CTkFont(family=FONT_FAMILY),
         )
         self.quality_menu.pack(side="left")
 
         # Save path
-        ctk.CTkLabel(
-            panel, text="Save path", anchor="w", font=ctk.CTkFont(family=FONT_FAMILY),
-        ).grid(row=4, column=0, sticky="ew", pady=(0, 2))
+        ctk.CTkLabel(panel, text="Save path", anchor="w").grid(
+            row=4, column=0, sticky="ew", pady=(0, 2)
+        )
         path_frame = ctk.CTkFrame(panel, fg_color="transparent")
         path_frame.grid(row=5, column=0, sticky="ew", pady=(0, 12))
         path_frame.grid_columnconfigure(0, weight=1)
 
-        self.path_entry = ctk.CTkEntry(path_frame, height=36, font=ctk.CTkFont(family=FONT_FAMILY))
+        self.path_entry = ctk.CTkEntry(path_frame, height=36)
         self.path_entry.insert(0, str(self.out_dir))
         self.path_entry.configure(state="readonly")
         self.path_entry.grid(row=0, column=0, sticky="ew", padx=(0, 8))
@@ -441,13 +397,11 @@ class MediaGrabApp(ctk.CTk):
         ctk.CTkButton(
             path_frame, text="Browse", width=90, height=36,
             fg_color=NAVY, hover_color=ACCENT, command=self._browse_path,
-            font=ctk.CTkFont(family=FONT_FAMILY),
         ).grid(row=0, column=1)
 
         # Download button + progress
         self.download_btn = ctk.CTkButton(
-            panel, text="Download", height=46,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=15, weight="bold"),
+            panel, text="Download", height=46, font=ctk.CTkFont(size=15, weight="bold"),
             fg_color=ACCENT, hover_color=ACCENT_HOVER, command=self._start_download,
         )
         self.download_btn.grid(row=6, column=0, sticky="ew", pady=(4, 10))
@@ -456,10 +410,7 @@ class MediaGrabApp(ctk.CTk):
         self.progress.set(0)
         self.progress.grid(row=7, column=0, sticky="ew", pady=(0, 4))
 
-        self.status_label = ctk.CTkLabel(
-            panel, text="Idle", anchor="w", text_color="gray70",
-            font=ctk.CTkFont(family=FONT_FAMILY),
-        )
+        self.status_label = ctk.CTkLabel(panel, text="Idle", anchor="w", text_color="gray70")
         self.status_label.grid(row=8, column=0, sticky="ew", pady=(0, 10))
 
         # Log box
@@ -482,15 +433,13 @@ class MediaGrabApp(ctk.CTk):
         if mode == "video":
             self.video_btn.configure(fg_color=ACCENT)
             self.audio_btn.configure(fg_color=NAVY)
-            self.quality_label.configure(text="Quality")
-            self.quality_menu.configure(values=VIDEO_QUALITIES)
+            self.quality_menu.configure(values=["best", "1080p", "720p", "480p"])
             self.quality_var.set("best")
         else:
             self.video_btn.configure(fg_color=NAVY)
             self.audio_btn.configure(fg_color=ACCENT)
-            self.quality_label.configure(text="Format")
-            self.quality_menu.configure(values=AUDIO_FORMATS)
-            self.quality_var.set("mp3")
+            self.quality_menu.configure(values=["best", "320kbps", "192kbps", "128kbps"])
+            self.quality_var.set("best")
 
     def _browse_path(self):
         chosen = filedialog.askdirectory(initialdir=str(self.out_dir))
@@ -579,69 +528,36 @@ class MediaGrabApp(ctk.CTk):
         outer.grid_rowconfigure(1, weight=1)
         outer.grid_columnconfigure(0, weight=1)
 
-        gallery_header = ctk.CTkFrame(outer, fg_color="transparent")
-        gallery_header.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 6))
-        gallery_header.grid_columnconfigure(0, weight=1)
-
         ctk.CTkLabel(
-            gallery_header, text="Gallery",
-            font=ctk.CTkFont(family=FONT_FAMILY, size=16, weight="bold"),
-        ).grid(row=0, column=0, sticky="w")
-
-        ctk.CTkButton(
-            gallery_header, text="\u21BB", width=28, height=28, corner_radius=14,
-            fg_color=CARD_BG, hover_color=ACCENT,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=14),
-            command=self._refresh_gallery,
-        ).grid(row=0, column=1, sticky="e")
+            outer, text="Gallery", font=ctk.CTkFont(size=16, weight="bold")
+        ).grid(row=0, column=0, sticky="w", padx=14, pady=(12, 6))
 
         self.gallery_scroll = ctk.CTkScrollableFrame(
             outer, fg_color="transparent", scrollbar_button_color=ACCENT,
         )
         self.gallery_scroll.grid(row=1, column=0, sticky="nsew", padx=8, pady=(0, 10))
+        self.gallery_scroll.grid_columnconfigure((0, 1), weight=1)
 
     def _refresh_gallery(self):
-        """Re-scan the save folder against history.json and redraw the
-        gallery. Also fixes the display if files were deleted by hand -
-        valid_items() drops any entry whose file no longer exists.
-        """
         for child in self.gallery_scroll.winfo_children():
             child.destroy()
 
         items = self.history.valid_items()
-        videos = [i for i in items if i.get("kind") != "audio"]
-        audios = [i for i in items if i.get("kind") == "audio"]
-
-        self._render_gallery_section("Videos", videos)
-        ctk.CTkFrame(self.gallery_scroll, fg_color=CARD_BG, height=1).pack(
-            fill="x", padx=4, pady=12
-        )
-        self._render_gallery_section("Audio", audios)
-
-    def _render_gallery_section(self, title: str, entries: list[dict]):
-        ctk.CTkLabel(
-            self.gallery_scroll, text=title,
-            font=ctk.CTkFont(family=FONT_FAMILY, size=13, weight="bold"),
-            text_color="gray70", anchor="w",
-        ).pack(fill="x", padx=4, pady=(2, 6))
-
-        if not entries:
+        if not items:
             ctk.CTkLabel(
-                self.gallery_scroll, text="Nothing here yet.",
-                font=ctk.CTkFont(family=FONT_FAMILY, size=11),
-                text_color="gray50", anchor="w",
-            ).pack(fill="x", padx=8, pady=(0, 4))
+                self.gallery_scroll, text="Nothing downloaded yet.", text_color="gray60"
+            ).grid(row=0, column=0, columnspan=2, pady=20)
             return
 
-        for entry in entries:
-            row = GalleryRow(
+        for idx, entry in enumerate(items):
+            card = GalleryCard(
                 self.gallery_scroll, entry,
                 on_open=self._open_entry,
                 on_show=self._show_in_folder,
                 on_rename=self._rename_entry,
                 on_delete=self._delete_entry,
             )
-            row.pack(fill="x", padx=4, pady=3)
+            card.grid(row=idx // 2, column=idx % 2, padx=6, pady=6, sticky="nsew")
 
     def _open_entry(self, entry: dict):
         path = entry["media"]
@@ -676,9 +592,7 @@ class MediaGrabApp(ctk.CTk):
             messagebox.showerror("Rename failed", str(exc))
             return
         self.history.remove(entry["media"])
-        self.history.add(
-            str(new_path), entry.get("thumb"), entry.get("kind", "video"), entry.get("date")
-        )
+        self.history.add(str(new_path), entry.get("thumb"), entry.get("kind", "video"))
         self._refresh_gallery()
 
     def _delete_entry(self, entry: dict):

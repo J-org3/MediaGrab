@@ -1,4 +1,4 @@
-yt-dlp==2026.8.19
+yt-dlp
 customtkinter==5.2.2
-pillow>=10.4.0
-pyinstaller>=6.15.0
+pillow==10.4.0
+pyinstaller==6.10.0

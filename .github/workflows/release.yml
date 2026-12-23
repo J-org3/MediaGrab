@@ -6,11 +6,7 @@ on:
       - "v*"
   workflow_dispatch:
   schedule:
-    # Every Monday 06:00 UTC: rebuilds against whatever yt-dlp is current
-    # that week, so the published binary doesn't silently rot as YouTube
-    # changes its extraction tricks. Publishes to the rolling "auto-latest"
-    # pre-release instead of touching your versioned v* releases.
-    - cron: "0 6 * * 1"
+    - cron: "0 4 * * 1"  # Todos los lunes a las 04:00 UTC
 
 permissions:
   contents: write
@@ -28,14 +24,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Always build against the newest yt-dlp
-        # requirements.txt pins a known-good version for reproducible local
-        # builds, but every CI build (scheduled or tagged) forces the
-        # latest release on top of it - that's the actual fix for YouTube
-        # breaking older extractors.
-        run: pip install --upgrade yt-dlp
+          pip install --upgrade -r requirements.txt
 
       - name: Fetch ffmpeg (Windows, static LGPL build)
         shell: pwsh
@@ -73,10 +62,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Always build against the newest yt-dlp
-        run: pip install --upgrade yt-dlp
+          pip install --upgrade -r requirements.txt
 
       - name: Fetch ffmpeg (Linux, static LGPL build)
         run: |
@@ -115,25 +101,9 @@ jobs:
           cp artifacts/MediaGrab-linux/MediaGrab release/MediaGrab-linux
           chmod +x release/MediaGrab-linux
 
-      - name: Decide which release to publish to
-        id: tag
-        run: |
-          if [ "${{ github.event_name }}" = "schedule" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "tag=auto-latest" >> "$GITHUB_OUTPUT"
-            echo "name=Auto-updated build ($(date -u +%Y-%m-%d))" >> "$GITHUB_OUTPUT"
-            echo "prerelease=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-            echo "name=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
-            echo "prerelease=false" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          name: ${{ steps.tag.outputs.name }}
-          prerelease: ${{ steps.tag.outputs.prerelease }}
           files: |
             release/MediaGrab-windows.exe
             release/MediaGrab-linux
